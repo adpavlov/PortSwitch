@@ -97,14 +97,24 @@ enum MonitorInputControl {
         }
     }
 
-    static func availablePorts(for target: Target) -> [Port] {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        let count = target.id.withCString { targetID in
-            buffer.withUnsafeMutableBufferPointer {
-                port_switch_ddc_capabilities_for(targetID, $0.baseAddress, UInt32($0.count))
+    static func availablePorts(for target: Target, attempts: Int = 3) -> [Port] {
+        // Capability reads are substantially less reliable than VCP reads on
+        // some monitors. Never turn one transient failure into an empty,
+        // permanently cached input list.
+        for attempt in 0..<max(1, attempts) {
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let count = target.id.withCString { targetID in
+                buffer.withUnsafeMutableBufferPointer {
+                    port_switch_ddc_capabilities_for(targetID, $0.baseAddress, UInt32($0.count))
+                }
             }
+            if count > 0 {
+                let ports = parsePorts(String(cString: buffer))
+                if !ports.isEmpty { return ports }
+            }
+            if attempt + 1 < max(1, attempts) { usleep(100_000) }
         }
-        return count > 0 ? parsePorts(String(cString: buffer)) : []
+        return []
     }
 
     static func port(_ value: UInt16) -> Port {
