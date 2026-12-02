@@ -828,7 +828,10 @@ private final class PortSwitchController: NSObject {
             let target = savedID.flatMap { id in all.first { $0.id == id } }
                 ?? (savedID == nil && all.count == 1 ? all.first : nil)
             let found: [Port] = target.map { target -> [Port] in
-                if target.id == cached?.id { return cachedPorts }
+                // Reuse a successful capability read, but retry an empty cache:
+                // an unavailable DDC bus during launch must not hide inputs
+                // for the lifetime of the app.
+                if target.id == cached?.id, !cachedPorts.isEmpty { return cachedPorts }
                 return MonitorInputControl.availablePorts(for: target)
             } ?? []
             let current = target.flatMap { try? MonitorInputControl.current(for: $0) }
