@@ -28,7 +28,6 @@ The Apple silicon backend uses native code from [m1ddc](https://github.com/wayda
 
 Run `./build.sh` with Xcode or Command Line Tools selected to produce an ad hoc signed universal app. An optional output directory is accepted as the first argument. Run `xcrun swift Assets/GenerateIcons.swift` from the source directory to regenerate the app and menu bar icons.
 
-[AOC U27E4CV manual](https://www.aoc.com/api/asset/pi45572?ext=pdf&name=U27E4CV+English)
 
 ## Builds and releases
 
