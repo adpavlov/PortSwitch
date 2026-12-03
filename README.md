@@ -33,8 +33,10 @@ Run `./build.sh` with Xcode or Command Line Tools selected to produce an ad hoc 
 
 GitHub Actions builds a universal app on pushes to `main`, pull requests to
 `main`, and manual runs. Each run stores the ZIP and SHA-256 checksum under
-**Artifacts** for 30 days. Push a tag such as `v1.0.0` that matches
-`CFBundleShortVersionString` to publish the same files on **Releases**.
+**Artifacts** for 30 days. A new `CFBundleShortVersionString` on `main`
+publishes a matching tag and release. A pushed matching version tag or a
+manual run with **Publish the version in Info.plist** also publishes the
+verified files. Published releases keep their original assets.
 
 The build uses ad hoc signing. Its release archives do not include Apple
 Developer ID signing or notarization.

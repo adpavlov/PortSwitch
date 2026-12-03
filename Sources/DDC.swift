@@ -186,6 +186,7 @@ enum MonitorInputControl {
             end = capabilities.index(after: end)
         }
 
+        guard depth == 0 else { return [] }
         let section = String(capabilities[start.upperBound..<end])
         guard let regex = try? NSRegularExpression(pattern: "(?i)(?:^|[\\s)])60\\s*\\(([^()]*)\\)"),
               let match = regex.firstMatch(in: section, range: NSRange(section.startIndex..., in: section)),

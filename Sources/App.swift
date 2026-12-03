@@ -276,6 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(switchObservedInput), enabled: controller.canOpenInputs)
         menu.addItem(.separator())
         let ports = controller.detectedInputs
+        let recent = ports.filter { controller.isRecentInput($0.value) }
+        let other = ports.filter { !controller.isRecentInput($0.value) }
         func addPort(_ port: MonitorInputControl.Port, to destination: NSMenu) {
             let suffix = port.value == controller.currentInput ? " · Active" : ""
             let shortcut = controller.activeTargetID.flatMap {
@@ -286,7 +288,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = NSNumber(value: port.value)
             item.state = port.value == controller.currentInput ? .on : .off
         }
-        for port in ports { addPort(port, to: menu) }
+        for port in recent { addPort(port, to: menu) }
+        if !other.isEmpty {
+            let supported = newSubmenu("Other Supported Ports", in: menu)
+            for port in other { addPort(port, to: supported) }
+        }
         if ports.isEmpty { add("No input reported", to: menu) }
         menu.addItem(.separator())
         add(controller.previousInputTitle + "  " + controller.shortcutLabel(1), to: menu,
@@ -591,7 +597,11 @@ private final class PortSwitchController: NSObject {
     private static let panelLog = Logger(subsystem: "local.portswitch.app", category: "BuiltInDisplay")
     private let io = DispatchQueue(label: "PortSwitch.ddc")
     // Accessed only on the DDC queue.
-    private var nextCapabilityRetry: [String: TimeInterval] = [:]
+    private struct CapabilitySnapshot {
+        let ports: [Port]
+        var refreshAfter: TimeInterval
+    }
+    private var capabilityCache: [String: CapabilitySnapshot] = [:]
     private let panelQueue = DispatchQueue(label: "PortSwitch.built-in-display", qos: .userInitiated)
     private let displayPower = DisplayPowerMonitor()
     private let defaults = UserDefaults.standard
@@ -650,6 +660,16 @@ private final class PortSwitchController: NSObject {
 
     var currentInput: UInt16? { activePort }
     var activeTargetID: String? { endpoint?.id }
+
+    func isRecentInput(_ value: UInt16) -> Bool {
+        guard let endpoint else { return false }
+        return value == activePort || recentInputs(for: endpoint).contains(value)
+    }
+
+    private func recentInputs(for target: Target) -> Set<UInt16> {
+        let saved = defaults.dictionary(forKey: Self.recentKey) as? [String: [Int]]
+        return Set(saved?[target.id, default: []].compactMap { UInt16(exactly: $0) } ?? [])
+    }
 
     var activeInputTitle: String {
         activePort.map { "Active Input · \(inputName($0))" } ?? "Active Input Unavailable"
@@ -793,6 +813,10 @@ private final class PortSwitchController: NSObject {
 
     private func topologyChanged() {
         guard !panelChangeInFlight, shutdownReply == nil else { return }
+        io.async { [weak self] in
+            guard let self else { return }
+            for id in Array(self.capabilityCache.keys) { self.capabilityCache[id]?.refreshAfter = 0 }
+        }
         unavailableBrightness.removeAll()
         unavailableContrast.removeAll()
         let connected = PanelControl.hasActiveExternal
@@ -810,25 +834,12 @@ private final class PortSwitchController: NSObject {
         guard !refreshing, !switching, !configuring, !panelChangeInFlight, shutdownReply == nil else { return }
         refreshing = true
         let savedID = defaults.string(forKey: Self.targetKey)
-        let cached = endpoint
-        let cachedPorts = ports
         io.async { [weak self] in
             let all = (try? MonitorInputControl.displays()) ?? []
             let target = savedID.flatMap { id in all.first { $0.id == id } }
                 ?? (savedID == nil && all.count == 1 ? all.first : nil)
             let current = target.flatMap { try? MonitorInputControl.current(for: $0) }
-            let found: [Port] = target.map { target -> [Port] in
-                // Reuse a successful capability read, but retry an empty cache:
-                // an unavailable DDC bus during launch must not hide inputs
-                // for the lifetime of the app.
-                if target.id == cached?.id, !cachedPorts.isEmpty { return cachedPorts }
-                guard let self else { return [] }
-                let now = ProcessInfo.processInfo.systemUptime
-                guard now >= self.nextCapabilityRetry[target.id, default: 0] else { return [] }
-                let found = MonitorInputControl.availablePorts(for: target, attempts: 1)
-                self.nextCapabilityRetry[target.id] = found.isEmpty ? now + 15 : nil
-                return found
-            } ?? []
+            let found = target.flatMap { self?.discoverPorts(for: $0) } ?? []
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.refreshing = false
@@ -863,6 +874,20 @@ private final class PortSwitchController: NSObject {
                 self.onChange?()
             }
         }
+    }
+
+    // Called on the DDC queue by both polling and on-demand input controls.
+    private func discoverPorts(for target: Target) -> [Port] {
+        let previous = capabilityCache[target.id]
+        if let previous, ProcessInfo.processInfo.systemUptime < previous.refreshAfter {
+            return previous.ports
+        }
+        let found = MonitorInputControl.availablePorts(for: target, attempts: 1)
+        let ports = found.isEmpty ? previous?.ports ?? [] : found
+        capabilityCache[target.id] = CapabilitySnapshot(
+            ports: ports, refreshAfter: ProcessInfo.processInfo.systemUptime + (found.isEmpty ? 15 : 120)
+        )
+        return ports
     }
 
     private func observeInput(_ value: UInt16, for target: Target) {
@@ -1174,7 +1199,7 @@ private final class PortSwitchController: NSObject {
         io.async { [weak self] in
             let target = (try? MonitorInputControl.displays())?.first { $0.id == targetID }
             let choice = target.map {
-                InputChoices(target: $0, ports: MonitorInputControl.availablePorts(for: $0),
+                InputChoices(target: $0, ports: self?.discoverPorts(for: $0) ?? [],
                              current: try? MonitorInputControl.current(for: $0))
             }
             DispatchQueue.main.async { [weak self] in
@@ -1268,16 +1293,20 @@ private final class PortSwitchController: NSObject {
         alert.informativeText = shortcutsOnly ? "Choose a monitor and input, then click Set Shortcut."
             : "DDC/CI verifies the active input. Other ports may be disconnected."
 
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 376, height: 104))
-        let targetPopup = NSPopUpButton(frame: NSRect(x: 94, y: 72, width: 278, height: 26), pullsDown: false)
-        let sourcePopup = NSPopUpButton(frame: NSRect(x: 94, y: 6, width: 278, height: 26), pullsDown: false)
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 376, height: 128))
+        let targetPopup = NSPopUpButton(frame: NSRect(x: 94, y: 96, width: 278, height: 26), pullsDown: false)
+        let sourcePopup = NSPopUpButton(frame: NSRect(x: 94, y: 30, width: 278, height: 26), pullsDown: false)
         let activity = NSTextField(labelWithString: "Reading active input…")
-        activity.frame = NSRect(x: 0, y: 40, width: 372, height: 20)
+        activity.frame = NSRect(x: 0, y: 64, width: 372, height: 20)
         accessory.addSubview(activity)
 
+        let includeAll = NSButton(checkboxWithTitle: "Show other supported ports", target: nil, action: nil)
+        includeAll.frame = NSRect(x: 90, y: 2, width: 282, height: 24)
+        includeAll.isHidden = shortcutsOnly
+        accessory.addSubview(includeAll)
         for (index, row) in [("Monitor", targetPopup), ("Input", sourcePopup)].enumerated() {
             let label = NSTextField(labelWithString: row.0)
-            label.frame = NSRect(x: 0, y: index == 0 ? 75 : 9, width: 90, height: 20)
+            label.frame = NSRect(x: 0, y: index == 0 ? 99 : 33, width: 90, height: 20)
             row.1.setAccessibilityLabel(row.0)
             accessory.addSubview(label)
             accessory.addSubview(row.1)
@@ -1294,17 +1323,19 @@ private final class PortSwitchController: NSObject {
                 sources = []
                 activity.stringValue = "Reading monitor inputs…"
                 sourcePopup.isEnabled = false
+                includeAll.isEnabled = false
                 switchButton?.isEnabled = false
                 shortcutButton.isEnabled = false
                 return
             }
             let choice = choices[targetPopup.indexOfSelectedItem]
-            sources = choice.sources
+            let recent = recentInputs(for: choice.target)
+            sources = choice.sources.filter { shortcutsOnly || includeAll.state == .on || $0.value == choice.current || recent.contains($0.value) }
             activity.stringValue = choice.current.map { "Active Input · \(inputName($0, on: choice.target))" }
                 ?? "Active input unavailable"
             sourcePopup.addItems(withTitles: sources.map {
                 let name = inputName($0.value, on: choice.target)
-                let state = $0.value == choice.current ? " · Active" : ""
+                let state = $0.value == choice.current ? " · Active" : recent.contains($0.value) ? " · Recent" : ""
                 let shortcut = inputShortcutLabel(targetID: choice.target.id, input: $0.value).map { "  " + $0 } ?? ""
                 return "\(name)\(state)\(shortcut)"
             })
@@ -1312,6 +1343,7 @@ private final class PortSwitchController: NSObject {
                 sourcePopup.selectItem(at: index)
             }
             sourcePopup.isEnabled = !sources.isEmpty
+            includeAll.isEnabled = choice.sources.contains { $0.value != choice.current && !recent.contains($0.value) }
             switchButton?.isEnabled = !sources.isEmpty
             shortcutButton.isEnabled = !sources.isEmpty
         }
@@ -1333,15 +1365,15 @@ private final class PortSwitchController: NSObject {
         let action = PopupAction { populatePorts() }
         targetPopup.target = action
         targetPopup.action = #selector(PopupAction.changed)
+        includeAll.target = action
+        includeAll.action = #selector(PopupAction.changed)
         populateMonitors(select: preferredID)
 
-        let cached = inputChoicesCache
         io.async { [weak self] in
             let targets = (try? MonitorInputControl.displays()) ?? []
             let refreshed = targets.map { target in
-                let available = cached[target.id]?.ports ?? []
                 return InputChoices(target: target,
-                                    ports: available.isEmpty ? MonitorInputControl.availablePorts(for: target) : available,
+                                    ports: self?.discoverPorts(for: target) ?? [],
                                     current: try? MonitorInputControl.current(for: target))
             }
             DispatchQueue.main.async { [weak self] in

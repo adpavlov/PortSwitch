@@ -121,7 +121,7 @@ int port_switch_ddc_capabilities_for(const char *target, char *output, uint32_t 
         if (!info) { releaseAVServiceInfos(infos, count); return -ENODEV; }
         DDCTransport transport = getAVServiceDDCTransport(info); if (!transport.service) { releaseAVServiceInfos(infos, count); return -ENODEV; }
         int result = -EIO; uint32_t used = 0;
-        for (uint16_t offset = 0; offset < 1024 && used + 1 < output_size; ) {
+        for (uint32_t offset = 0; offset <= UINT16_MAX && used + 1 < output_size; ) {
             UInt8 request[5] = { 0x83, 0xF3, (UInt8)(offset >> 8), (UInt8)offset, 0 };
             request[4] = 0x6E ^ DEFAULT_INPUT_ADDRESS ^ request[0] ^ request[1] ^ request[2] ^ request[3];
             UInt8 reply[38] = {}; IOReturn wr = IOAVServiceWriteI2C(transport.service, transport.chipAddress, DEFAULT_INPUT_ADDRESS, request, sizeof request); usleep(50000);
@@ -134,7 +134,7 @@ int port_switch_ddc_capabilities_for(const char *target, char *output, uint32_t 
             uint32_t chunk = checksumIndex - 5; if (chunk == 0) { result = (int)used; break; }
             uint32_t copy = MIN(chunk, output_size - 1 - used); memcpy(output + used, reply + 5, copy); used += copy; output[used] = '\0'; result = (int)used;
             if (copy != chunk || memchr(reply + 5, 0, chunk) != NULL) break;
-            offset += (uint16_t)chunk;
+            offset += chunk;
         }
         CFRelease(transport.service); releaseAVServiceInfos(infos, count); return result;
     }

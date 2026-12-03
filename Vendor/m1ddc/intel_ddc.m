@@ -154,7 +154,7 @@ int port_switch_ddc_capabilities_for(const char *target, char *output, uint32_t 
         io_service_t interface = IO_OBJECT_NULL; if (IOFBCopyI2CInterfaceForBus(framebuffer, bus, &interface) != kIOReturnSuccess) continue;
         IOI2CConnectRef connect = NULL; IOReturn opened = IOI2CInterfaceOpen(interface, 0, &connect); IOObjectRelease(interface); if (opened != kIOReturnSuccess || !connect) continue;
         uint32_t used = 0;
-        for (uint16_t offset = 0; offset < 1024; ) {
+        for (uint32_t offset = 0; offset <= UINT16_MAX; ) {
             uint8_t requestBytes[6] = { 0x51, 0x83, 0xF3, (uint8_t)(offset >> 8), (uint8_t)offset, 0 };
             requestBytes[5] = 0x6E ^ requestBytes[0] ^ requestBytes[1] ^ requestBytes[2] ^ requestBytes[3] ^ requestBytes[4];
             uint8_t reply[38] = {};
@@ -176,7 +176,7 @@ int port_switch_ddc_capabilities_for(const char *target, char *output, uint32_t 
             uint16_t bytes = payloadLength - 3; if (bytes == 0) { IOI2CInterfaceClose(connect, 0); output[used] = 0; CAP_RETURN((int)used); }
             if (used + bytes + 1 > size) { IOI2CInterfaceClose(connect, 0); CAP_RETURN(-ENOSPC); }
             memcpy(output + used, reply + 5, bytes); used += bytes;
-            offset = (uint16_t)(offset + bytes);
+            offset += bytes;
             if (memchr(reply + 5, 0, bytes) != NULL) { output[used] = 0; IOI2CInterfaceClose(connect, 0); CAP_RETURN((int)used); }
         }
         IOI2CInterfaceClose(connect, 0);
