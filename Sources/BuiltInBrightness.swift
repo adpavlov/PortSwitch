@@ -47,13 +47,17 @@ public enum BuiltInBrightness {
     public static var available: Bool { getBrightness != nil && setBrightness != nil }
 
     public static func percent(for displayID: CGDirectDisplayID) throws -> Int {
+        Int((Double(try level(for: displayID)) * 100).rounded())
+    }
+
+    static func level(for displayID: CGDirectDisplayID) throws -> Float {
         try validate(displayID)
         guard let getBrightness else { throw Error.unavailable }
         var value: Float = 0
         let status = getBrightness(displayID, &value)
         guard status == 0 else { throw Error.readFailed(status) }
         guard value.isFinite, (0...1).contains(value) else { throw Error.readFailed(-1) }
-        return Int((Double(value) * 100).rounded())
+        return value
     }
 
     public static func optionalPercent(for displayID: CGDirectDisplayID) -> Int? {
@@ -61,10 +65,14 @@ public enum BuiltInBrightness {
     }
 
     public static func setPercent(_ percent: Int, for displayID: CGDirectDisplayID) throws {
-        guard (0...100).contains(percent) else { throw Error.invalidValue }
+        try setLevel(Float(percent) / 100, for: displayID)
+    }
+
+    static func setLevel(_ level: Float, for displayID: CGDirectDisplayID) throws {
+        guard level.isFinite, (0...1).contains(level) else { throw Error.invalidValue }
         try validate(displayID)
         guard let setBrightness else { throw Error.unavailable }
-        let status = setBrightness(displayID, Float(percent) / 100)
+        let status = setBrightness(displayID, level)
         guard status == 0 else { throw Error.writeFailed(status) }
     }
 
