@@ -51,6 +51,33 @@ static int send(IOI2CConnectRef connect, uint8_t *bytes, uint32_t length) {
     return status == kIOReturnSuccess && request.result == kIOReturnSuccess ? 0 : EIO;
 }
 
+static int read_reply(IOI2CConnectRef connect, uint8_t *packet, uint32_t packetLength,
+                      uint8_t *reply, uint32_t replyLength, bool combined) {
+    IOI2CRequest request = {};
+    request.replyAddress = 0x6f;
+    request.replyBuffer = (uintptr_t)reply;
+    request.replyBytes = replyLength;
+    if (combined) {
+        request.sendTransactionType = kIOI2CSimpleTransactionType;
+        request.replyTransactionType = kIOI2CDDCciReplyTransactionType;
+        request.sendAddress = 0x6e;
+        request.sendBuffer = (uintptr_t)packet;
+        request.sendBytes = packetLength;
+        request.replySubAddress = 0x51;
+        mach_timebase_info_data_t timebase = {};
+        mach_timebase_info(&timebase);
+        request.minReplyDelay = 50000000ULL * timebase.denom / timebase.numer;
+    } else {
+        // A variable-length capability reply can fail in the driver's combined
+        // DDC/CI mode even when the framebuffer supports separate I²C reads.
+        if (send(connect, packet, packetLength) != 0) return EIO;
+        usleep(50000);
+        request.replyTransactionType = kIOI2CSimpleTransactionType;
+    }
+    return IOI2CSendRequest(connect, 0, &request) == kIOReturnSuccess
+        && request.result == kIOReturnSuccess ? 0 : EIO;
+}
+
 static int transact(CGDirectDisplayID id, uint8_t vcp, int write, uint16_t value, uint16_t *result, uint16_t *maximum) {
     DisplayServiceFn getService = display_service();
     io_service_t framebuffer = getService ? getService(id) : IO_OBJECT_NULL;
@@ -77,17 +104,11 @@ static int transact(CGDirectDisplayID id, uint8_t vcp, int write, uint16_t value
         if (write) status = send(connect, packet, 7);
         if (status == 0 && write) { IOI2CInterfaceClose(connect, 0); if (ownedFramebuffer) IOObjectRelease(framebuffer); return 0; }
         if (status == 0 && !write) {
-            uint8_t reply[12] = {};
-            IOI2CRequest request = {};
-            request.sendTransactionType = kIOI2CSimpleTransactionType;
-            request.replyTransactionType = kIOI2CDDCciReplyTransactionType;
-            request.sendAddress = 0x6e; request.replyAddress = 0x6f;
-            request.sendBuffer = (uintptr_t)packet; request.sendBytes = 5;
-            request.replyBuffer = (uintptr_t)reply; request.replyBytes = sizeof reply; request.replySubAddress = 0x51;
-            mach_timebase_info_data_t timebase = {}; mach_timebase_info(&timebase);
-            request.minReplyDelay = 40000000ULL * timebase.denom / timebase.numer;
-            IOReturn sent = IOI2CSendRequest(connect, 0, &request);
-            if (sent == kIOReturnSuccess && request.result == kIOReturnSuccess && reply[0] == 0x6E && reply[2] == 0x02 && reply[4] == vcp && reply[3] == 0x00) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                uint8_t reply[11] = {};
+                if (read_reply(connect, packet, 5, reply, sizeof reply, attempt == 0) != 0
+                    || reply[0] != 0x6e || reply[1] != 0x88 || reply[2] != 0x02
+                    || reply[4] != vcp || reply[3] != 0) continue;
                 uint8_t check = 0x50; for (int i = 0; i < 10; i++) check ^= reply[i];
                 if (check == reply[10]) { if (result) *result = ((uint16_t)reply[8] << 8) | reply[9]; if (maximum) *maximum = ((uint16_t)reply[6] << 8) | reply[7]; IOI2CInterfaceClose(connect, 0); if (ownedFramebuffer) IOObjectRelease(framebuffer); return 0; }
             }
@@ -128,30 +149,38 @@ int port_switch_ddc_capabilities_for(const char *target, char *output, uint32_t 
     if (!framebuffer) return -ENODEV;
 #define CAP_RETURN(code) do { if (ownedFramebuffer) IOObjectRelease(framebuffer); return (code); } while (0)
     IOItemCount count = 0; if (IOFBGetI2CInterfaceCount(framebuffer, &count) != kIOReturnSuccess) CAP_RETURN(-ENOTSUP);
-    uint32_t used = 0;
+    output[0] = 0;
     for (IOOptionBits bus = 0; bus < count; bus++) {
         io_service_t interface = IO_OBJECT_NULL; if (IOFBCopyI2CInterfaceForBus(framebuffer, bus, &interface) != kIOReturnSuccess) continue;
-        IOI2CConnectRef connect = NULL; IOReturn opened = IOI2CInterfaceOpen(interface, 0, &connect); IOObjectRelease(interface); if (opened != kIOReturnSuccess) continue;
-        used = 0;
+        IOI2CConnectRef connect = NULL; IOReturn opened = IOI2CInterfaceOpen(interface, 0, &connect); IOObjectRelease(interface); if (opened != kIOReturnSuccess || !connect) continue;
+        uint32_t used = 0;
         for (uint16_t offset = 0; offset < 1024; ) {
             uint8_t requestBytes[6] = { 0x51, 0x83, 0xF3, (uint8_t)(offset >> 8), (uint8_t)offset, 0 };
             requestBytes[5] = 0x6E ^ requestBytes[0] ^ requestBytes[1] ^ requestBytes[2] ^ requestBytes[3] ^ requestBytes[4];
-            uint8_t reply[40] = {}; IOI2CRequest request = {};
-            request.sendTransactionType = kIOI2CSimpleTransactionType; request.replyTransactionType = kIOI2CDDCciReplyTransactionType;
-            request.sendAddress = 0x6E; request.replyAddress = 0x6F; request.sendBuffer = (uintptr_t)requestBytes; request.sendBytes = 6;
-            request.replyBuffer = (uintptr_t)reply; request.replyBytes = sizeof reply; request.replySubAddress = 0x51; mach_timebase_info_data_t timebase = {}; mach_timebase_info(&timebase); request.minReplyDelay = 40000000ULL * timebase.denom / timebase.numer;
-            IOReturn sent = IOI2CSendRequest(connect, 0, &request);
-            if (sent != kIOReturnSuccess || request.result != kIOReturnSuccess || reply[0] != 0x6E || reply[2] != 0xE3) { IOI2CInterfaceClose(connect, 0); CAP_RETURN(-EIO); }
-            uint16_t payloadLength = (uint16_t)(reply[1] & 0x7F); if (payloadLength < 3 || payloadLength > 35) { IOI2CInterfaceClose(connect, 0); CAP_RETURN(-EIO); }
-            uint16_t replyOffset = ((uint16_t)reply[3] << 8) | reply[4]; if (replyOffset != offset) { IOI2CInterfaceClose(connect, 0); CAP_RETURN(-EIO); }
-            uint8_t checksum = 0x50; for (uint16_t i = 0; i < (uint16_t)(payloadLength + 2); i++) checksum ^= reply[i]; if (checksum != reply[payloadLength + 2]) { IOI2CInterfaceClose(connect, 0); CAP_RETURN(-EIO); }
+            uint8_t reply[38] = {};
+            uint16_t payloadLength = 0;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                memset(reply, 0, sizeof reply);
+                if (read_reply(connect, requestBytes, sizeof requestBytes, reply, sizeof reply, attempt != 0) != 0
+                    || reply[0] != 0x6e || reply[2] != 0xe3
+                    || reply[3] != requestBytes[3] || reply[4] != requestBytes[4]) continue;
+                uint16_t length = reply[1] & 0x7f;
+                if (length < 3 || length + 2U >= sizeof reply) continue;
+                uint8_t checksum = 0x50;
+                for (uint16_t i = 0; i < length + 2; i++) checksum ^= reply[i];
+                if (checksum != reply[length + 2]) continue;
+                payloadLength = length;
+                break;
+            }
+            if (payloadLength == 0) break;
             uint16_t bytes = payloadLength - 3; if (bytes == 0) { IOI2CInterfaceClose(connect, 0); output[used] = 0; CAP_RETURN((int)used); }
             if (used + bytes + 1 > size) { IOI2CInterfaceClose(connect, 0); CAP_RETURN(-ENOSPC); }
             memcpy(output + used, reply + 5, bytes); used += bytes;
             offset = (uint16_t)(offset + bytes);
-            if (memchr(reply + 5, 0, bytes) != NULL || used >= 1024) { output[used] = 0; IOI2CInterfaceClose(connect, 0); CAP_RETURN((int)used); }
+            if (memchr(reply + 5, 0, bytes) != NULL) { output[used] = 0; IOI2CInterfaceClose(connect, 0); CAP_RETURN((int)used); }
         }
-        IOI2CInterfaceClose(connect, 0); if (used) { output[used] = 0; CAP_RETURN((int)used); }
+        IOI2CInterfaceClose(connect, 0);
+        output[0] = 0;
     }
     CAP_RETURN(-EIO);
 #undef CAP_RETURN

@@ -8,7 +8,7 @@ Double-click `PortSwitch.app` to open the controls. Click the version button for
 
 In the menu bar, expand **Displays** and choose a monitor for its brightness, contrast, and resolution controls. Open **Display Layout** to choose **Extend Displays** or **Mirror Displays**. Either choice turns on the built-in screen and turns off automatic disconnect. **Inputs** gives quick access to the monitor assigned to the input shortcuts, and **Appearance** controls icon visibility.
 
-- **Inputs** shows the active and recently used inputs first. **Show other supported ports** reveals the remaining DDC/CI inputs, whose signal status is unknown. Use **Set Shortcut** to assign or remove a shortcut for the selected monitor input. **Previous Input** returns to the preceding input PortSwitch observed.
+- **Monitor Inputs** lists all reported inputs and marks the currently selected port. Use **Set Shortcut** to assign or remove a shortcut for the selected monitor input. **Previous Input** returns to the preceding input PortSwitch observed.
 - **Displays** opens on the screen you are using. Pick a connected display and choose one of the visual scaling presets from **Larger Text** to **More Space**, or use **Other Resolutions** for the full mode list. **Keep** retains the preview. Cancel it or let the countdown expire to restore the previous mode. Mirrored displays share a mode.
 - **Brightness** adjusts hardware brightness on a supported display. Tap a MacBook sun button for one step or hold it for continuous adjustment. The buttons follow the pointer when displays are extended, and can adjust a mirrored external display. PortSwitch temporarily maps the two buttons while an external display supports hardware brightness control. Brightness Settings can turn this off. On systems where the keyboard mapping is unavailable, Brightness Settings offers the macOS permission-based listener.
 - **Contrast** adjusts supported external monitors through DDC/CI. The built-in screen uses software contrast where supported. Set it to **50%** to restore the original contrast.
@@ -22,7 +22,7 @@ Choose **Keep Built-in Screen Connected** to keep PortSwitch from removing that 
 
 ## Compatibility and build
 
-Monitor input commands use DDC/CI over the video connection. If a monitor does not answer on an inactive connection, use its front-panel menu to return. Where the monitor supplies neither a known port profile nor an input list, PortSwitch can only show an identifiable current port. Display scaling uses the modes exposed by macOS, independently of DDC/CI.
+Monitor input commands use DDC/CI over the video connection. PortSwitch lists the inputs advertised by the monitor and marks the input it reads as selected. An advertised input's signal status may be unknown. If the monitor does not advertise an input list, PortSwitch can still show its current input when it can read it. Nonstandard input codes appear by number when PortSwitch cannot identify their connector type. Use the monitor's front-panel menu to return if DDC/CI stops responding after a switch. Display scaling uses the modes exposed by macOS, independently of DDC/CI.
 
 The Apple silicon backend uses native code from [m1ddc](https://github.com/waydabber/m1ddc) under its MIT license. The Intel backend uses IOKit framebuffer I²C. Built-in display disconnection depends on the display connection API exposed by macOS.
 
