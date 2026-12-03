@@ -276,8 +276,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(switchObservedInput), enabled: controller.canOpenInputs)
         menu.addItem(.separator())
         let ports = controller.detectedInputs
-        let recent = ports.filter { controller.isRecentInput($0.value) }
-        let other = ports.filter { !controller.isRecentInput($0.value) }
         func addPort(_ port: MonitorInputControl.Port, to destination: NSMenu) {
             let suffix = port.value == controller.currentInput ? " · Active" : ""
             let shortcut = controller.activeTargetID.flatMap {
@@ -288,11 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = NSNumber(value: port.value)
             item.state = port.value == controller.currentInput ? .on : .off
         }
-        for port in recent { addPort(port, to: menu) }
-        if !other.isEmpty {
-            let supported = newSubmenu("Other Supported Ports", in: menu)
-            for port in other { addPort(port, to: supported) }
-        }
+        for port in ports { addPort(port, to: menu) }
         if ports.isEmpty { add("No input reported", to: menu) }
         menu.addItem(.separator())
         add(controller.previousInputTitle + "  " + controller.shortcutLabel(1), to: menu,
@@ -660,16 +654,6 @@ private final class PortSwitchController: NSObject {
 
     var currentInput: UInt16? { activePort }
     var activeTargetID: String? { endpoint?.id }
-
-    func isRecentInput(_ value: UInt16) -> Bool {
-        guard let endpoint else { return false }
-        return value == activePort || recentInputs(for: endpoint).contains(value)
-    }
-
-    private func recentInputs(for target: Target) -> Set<UInt16> {
-        let saved = defaults.dictionary(forKey: Self.recentKey) as? [String: [Int]]
-        return Set(saved?[target.id, default: []].compactMap { UInt16(exactly: $0) } ?? [])
-    }
 
     var activeInputTitle: String {
         activePort.map { "Active Input · \(inputName($0))" } ?? "Active Input Unavailable"
@@ -1293,20 +1277,16 @@ private final class PortSwitchController: NSObject {
         alert.informativeText = shortcutsOnly ? "Choose a monitor and input, then click Set Shortcut."
             : "DDC/CI verifies the active input. Other ports may be disconnected."
 
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 376, height: 128))
-        let targetPopup = NSPopUpButton(frame: NSRect(x: 94, y: 96, width: 278, height: 26), pullsDown: false)
-        let sourcePopup = NSPopUpButton(frame: NSRect(x: 94, y: 30, width: 278, height: 26), pullsDown: false)
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 376, height: 104))
+        let targetPopup = NSPopUpButton(frame: NSRect(x: 94, y: 72, width: 278, height: 26), pullsDown: false)
+        let sourcePopup = NSPopUpButton(frame: NSRect(x: 94, y: 6, width: 278, height: 26), pullsDown: false)
         let activity = NSTextField(labelWithString: "Reading active input…")
-        activity.frame = NSRect(x: 0, y: 64, width: 372, height: 20)
+        activity.frame = NSRect(x: 0, y: 40, width: 372, height: 20)
         accessory.addSubview(activity)
 
-        let includeAll = NSButton(checkboxWithTitle: "Show other supported ports", target: nil, action: nil)
-        includeAll.frame = NSRect(x: 90, y: 2, width: 282, height: 24)
-        includeAll.isHidden = shortcutsOnly
-        accessory.addSubview(includeAll)
         for (index, row) in [("Monitor", targetPopup), ("Input", sourcePopup)].enumerated() {
             let label = NSTextField(labelWithString: row.0)
-            label.frame = NSRect(x: 0, y: index == 0 ? 99 : 33, width: 90, height: 20)
+            label.frame = NSRect(x: 0, y: index == 0 ? 75 : 9, width: 90, height: 20)
             row.1.setAccessibilityLabel(row.0)
             accessory.addSubview(label)
             accessory.addSubview(row.1)
@@ -1323,19 +1303,17 @@ private final class PortSwitchController: NSObject {
                 sources = []
                 activity.stringValue = "Reading monitor inputs…"
                 sourcePopup.isEnabled = false
-                includeAll.isEnabled = false
                 switchButton?.isEnabled = false
                 shortcutButton.isEnabled = false
                 return
             }
             let choice = choices[targetPopup.indexOfSelectedItem]
-            let recent = recentInputs(for: choice.target)
-            sources = choice.sources.filter { shortcutsOnly || includeAll.state == .on || $0.value == choice.current || recent.contains($0.value) }
+            sources = choice.sources
             activity.stringValue = choice.current.map { "Active Input · \(inputName($0, on: choice.target))" }
                 ?? "Active input unavailable"
             sourcePopup.addItems(withTitles: sources.map {
                 let name = inputName($0.value, on: choice.target)
-                let state = $0.value == choice.current ? " · Active" : recent.contains($0.value) ? " · Recent" : ""
+                let state = $0.value == choice.current ? " · Active" : ""
                 let shortcut = inputShortcutLabel(targetID: choice.target.id, input: $0.value).map { "  " + $0 } ?? ""
                 return "\(name)\(state)\(shortcut)"
             })
@@ -1343,7 +1321,6 @@ private final class PortSwitchController: NSObject {
                 sourcePopup.selectItem(at: index)
             }
             sourcePopup.isEnabled = !sources.isEmpty
-            includeAll.isEnabled = choice.sources.contains { $0.value != choice.current && !recent.contains($0.value) }
             switchButton?.isEnabled = !sources.isEmpty
             shortcutButton.isEnabled = !sources.isEmpty
         }
@@ -1365,8 +1342,6 @@ private final class PortSwitchController: NSObject {
         let action = PopupAction { populatePorts() }
         targetPopup.target = action
         targetPopup.action = #selector(PopupAction.changed)
-        includeAll.target = action
-        includeAll.action = #selector(PopupAction.changed)
         populateMonitors(select: preferredID)
 
         io.async { [weak self] in
