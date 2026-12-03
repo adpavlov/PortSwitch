@@ -140,13 +140,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refresh() {
-        let builtInActive = controller.builtInScreenIsOn
+        let builtInActive = PanelControl.isBuiltInActive
         statusLabel.stringValue = controller.status
         homeButton.title = controller.switchInputTitle
         awayButton.title = "Monitor Inputs"
         panelButton.title = builtInActive ? "Disconnect Built-in Display" : "Turn On Built-in Screen"
-        panelButton.toolTip = builtInActive
-            ? "Disconnects the built-in display and may move Spaces." : "Turns off automatic screen blanking."
+        panelButton.toolTip = builtInActive ? nil : "Disables automatic disconnect."
         homeButton.isEnabled = controller.canOpenInputs
         awayButton.isEnabled = controller.canOpenInputs
         panelButton.isEnabled = controller.canTogglePanel
@@ -194,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             addBrightness(for: display, to: choices)
             addContrast(for: display, to: choices)
             if display.isBuiltIn {
-                addBuiltInControls(to: choices, screenIsOn: controller.builtInScreenIsOn)
+                addBuiltInControls(to: choices, screenIsOn: true)
             } else {
                 add("Brightness Settings", to: choices, action: #selector(openBrightnessForDisplay))
                     .representedObject = NSNumber(value: display.id)
@@ -264,7 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let item = add(title, to: pair, action: #selector(setDisplayLayout),
                                enabled: controller.canChangeDisplayLayout)
                 item.state = builtInOnline && shouldMirror == mirrored ? .on : .off
-                item.toolTip = "Uses both screens and turns off automatic screen blanking."
+                item.toolTip = "Uses both screens and turns off automatic disconnect."
                 item.representedObject = DisplayLayoutRequest(builtInID: builtInID, externalID: external.id,
                                                              mirrored: shouldMirror)
             }
@@ -298,20 +297,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let title = screenIsOn ? "Disconnect Built-in Display" : "Turn On Built-in Screen"
         let power = add(title, to: menu, action: #selector(setBuiltInScreen), enabled: controller.canTogglePanel)
         power.representedObject = NSNumber(value: !screenIsOn)
-        if screenIsOn {
-            power.toolTip = power.isEnabled ? "Disconnects the display and may move Spaces."
-                : "This Mac must be visible on a supported external monitor."
-        } else {
-            power.toolTip = "Turns off automatic screen blanking."
+        if screenIsOn && !power.isEnabled {
+            power.toolTip = "The selected external monitor must be showing this Mac."
         }
+        if !screenIsOn { power.toolTip = "Disables automatic disconnect." }
         let auto = add("Turn Off Automatically", to: menu, action: #selector(toggleAuto),
                        enabled: controller.canToggleAutomaticScreenOff)
         auto.state = controller.autoDisconnect ? .on : .off
-        auto.toolTip = "Blanks the built-in backlight while keeping the display connected."
+        auto.toolTip = "Disconnects the built-in display and moves its windows to external displays."
         let keep = add("Keep Built-in Screen Connected", to: menu, action: #selector(recover),
-                       enabled: controller.canToggleAutomaticScreenOff || controller.canTogglePanel)
+                       enabled: PanelControl.canRestore)
         keep.state = screenIsOn && !controller.autoDisconnect ? .on : .off
-        keep.toolTip = "Turns on the built-in screen and disables automatic screen blanking."
+        keep.toolTip = "Leaves the built-in screen connected to reduce Spaces changes."
     }
 
     private func addBrightness(for display: ResolutionControl.Display, to menu: NSMenu) {
@@ -384,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let value = (sender.representedObject as? NSNumber)?.uint16Value else { return }
         controller.selectInput(value)
     }
-    @objc private func togglePanel() { requestPanelState(enabled: !controller.builtInScreenIsOn) }
+    @objc private func togglePanel() { requestPanelState(enabled: !PanelControl.isBuiltInActive) }
     @objc private func setBuiltInScreen(_ sender: NSMenuItem) {
         guard let enabled = sender.representedObject as? NSNumber else { return }
         requestPanelState(enabled: enabled.boolValue)
@@ -538,8 +535,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         content.addSubview(about)
 
         autoButton.setButtonType(.switch)
-        autoButton.title = "Turn off built-in screen automatically"
-        autoButton.toolTip = "Blanks the built-in backlight while keeping the display connected."
+        autoButton.title = "Disconnect built-in display automatically"
+        autoButton.toolTip = "Disconnects the built-in display and moves its windows to external displays."
         autoButton.target = self
         autoButton.action = #selector(toggleAuto)
         autoButton.frame = NSRect(x: 24, y: 94, width: 450, height: 24)
@@ -645,13 +642,8 @@ private final class PortSwitchController: NSObject {
     var onChange: (() -> Void)?
     private(set) var status = "Finding monitors"
 
-    private var automaticScreenOffAvailable: Bool {
-        BuiltInBrightness.available && PanelControl.hasBuiltInDisplay && displayPower.isRegistered
-    }
-    var autoDisconnect: Bool { automaticScreenOffAvailable && defaults.bool(forKey: "autoDisconnect") }
-    var canToggleAutomaticScreenOff: Bool { !panelChangeInFlight && automaticScreenOffAvailable }
-    var builtInScreenIsOn: Bool { PanelControl.isBuiltInActive && !PanelBacklight.ownsBlank }
-    private var ownsPanelChange: Bool { PanelControl.hasOwnedDisconnect || PanelBacklight.ownsBlank }
+    var autoDisconnect: Bool { PanelControl.canRestore && defaults.bool(forKey: "autoDisconnect") }
+    var canToggleAutomaticScreenOff: Bool { !panelChangeInFlight && PanelControl.canRestore && displayPower.isRegistered }
     var canChangeDisplayLayout: Bool {
         !panelChangeInFlight && !switching && !PortSwitchResolutionWindow.hasActivePreview
     }
@@ -694,7 +686,6 @@ private final class PortSwitchController: NSObject {
     var canChangeInput: Bool { endpoint != nil && canOpenInputs }
     var canTogglePanel: Bool {
         guard !panelChangeInFlight else { return false }
-        if PanelBacklight.ownsBlank && PanelControl.isBuiltInActive { return true }
         if !PanelControl.isBuiltInActive { return PanelControl.canRestore }
         return PanelControl.canRestore && displayPower.allowsDisconnect && connectedMonitorShowsMac && !switching
     }
@@ -710,7 +701,7 @@ private final class PortSwitchController: NSObject {
         let recoveryTimer = DispatchSource.makeTimerSource(queue: panelQueue)
         recoveryTimer.schedule(deadline: .now(), repeating: .seconds(2), leeway: .milliseconds(150))
         recoveryTimer.setEventHandler {
-            if PanelControl.needsRecoveryAfterExternalLoss || PanelBacklight.needsRecoveryAfterExternalLoss {
+            if PanelControl.needsRecoveryAfterExternalLoss {
                 Self.restoreForPowerTransition("external display unplug")
             }
         }
@@ -797,10 +788,10 @@ private final class PortSwitchController: NSObject {
     }
 
     private static func restoreForPowerTransition(_ reason: String) {
+        guard PanelControl.hasOwnedDisconnect || LegacyBacklightRestore.isPending else { return }
         do {
             if PanelControl.hasOwnedDisconnect { try PanelControl.setBuiltInEnabled(true) }
-            else if !PanelBacklight.ownsBlank { return }
-            try PanelBacklight.restore()
+            try LegacyBacklightRestore.restore()
             panelLog.notice("Restored the built-in display for \(reason, privacy: .public)")
         } catch {
             panelLog.error("Built-in display restore for \(reason, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
@@ -954,7 +945,7 @@ private final class PortSwitchController: NSObject {
               detectedInputs.contains(where: { $0.value == value }) || previousInput == value else { return }
         if value == activePort && inputHistory[target.id]?.pending == nil { return }
         switching = true
-        if ownsPanelChange {
+        if PanelControl.hasOwnedDisconnect {
             setPanel(enabled: true) { [weak self] restored in
                 guard let self else { return }
                 if restored {
@@ -1012,7 +1003,7 @@ private final class PortSwitchController: NSObject {
     func setDisplayLayout(mirrored: Bool, externalID: CGDirectDisplayID, builtInID: CGDirectDisplayID,
                           completion: @escaping (Swift.Error?) -> Void) {
         guard canChangeDisplayLayout else { completion(LayoutError.busy); return }
-        if !builtInScreenIsOn {
+        if !PanelControl.isBuiltInActive {
             setPanel(enabled: true) { [weak self] restored in
                 guard let self else { return }
                 guard restored, let restoredID = PanelControl.onlineBuiltInDisplayID else {
@@ -1058,7 +1049,7 @@ private final class PortSwitchController: NSObject {
     }
 
     func setAutoDisconnect(_ enabled: Bool) {
-        guard !enabled || automaticScreenOffAvailable else { return }
+        guard !enabled || (PanelControl.canRestore && displayPower.isRegistered) else { return }
         defaults.set(enabled, forKey: "autoDisconnect")
         homeInputStability.reset()
         nextAutomaticPanelAttempt = 0
@@ -1066,8 +1057,7 @@ private final class PortSwitchController: NSObject {
         onChange?()
     }
 
-    func setPanel(enabled: Bool, manual: Bool = false, automaticBlank: Bool = false,
-                  completion: ((Bool) -> Void)? = nil) {
+    func setPanel(enabled: Bool, manual: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let expectedExternal = endpoint?.displayID
         guard !panelChangeInFlight else {
             status = "A built-in display change is in progress."
@@ -1088,7 +1078,7 @@ private final class PortSwitchController: NSObject {
             return
         }
         if !enabled {
-            if !automaticBlank { NativeDisplayContrast.restoreAll() }
+            NativeDisplayContrast.restoreAll()
             panelExternalID = expectedExternal
         }
         panelChangeInFlight = true
@@ -1096,17 +1086,9 @@ private final class PortSwitchController: NSObject {
         onChange?()
         panelQueue.async { [weak self, displayPower] in
             let result = Result {
-                if automaticBlank {
-                    guard displayPower.allowsDisconnect else { throw PanelControl.Error.powerChanging }
-                    try PanelBacklight.blank(requiringExternal: expectedExternal)
-                } else {
-                    if !enabled || PanelControl.hasOwnedDisconnect || !PanelControl.isBuiltInActive {
-                        try PanelControl.setBuiltInEnabled(enabled, requiringExternal: expectedExternal) {
-                            displayPower.allowsDisconnect
-                        }
-                    }
-                    if enabled { try PanelBacklight.restore() }
-                }
+                if !enabled { try LegacyBacklightRestore.restore() }
+                try PanelControl.setBuiltInEnabled(enabled, requiringExternal: expectedExternal) { displayPower.allowsDisconnect }
+                if enabled { try LegacyBacklightRestore.restore() }
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -1148,7 +1130,7 @@ private final class PortSwitchController: NSObject {
     private func restoreOwnedPanel() {
         if panelChangeInFlight {
             restoreRequested = true
-        } else if ownsPanelChange {
+        } else if PanelControl.hasOwnedDisconnect {
             setPanel(enabled: true)
         }
     }
@@ -1170,9 +1152,9 @@ private final class PortSwitchController: NSObject {
         }
         guard autoDisconnect, displayPower.allowsDisconnect, PanelControl.isAwake(displayID),
               !PortSwitchResolutionWindow.hasActivePreview,
-              builtInScreenIsOn else { return }
+              PanelControl.isBuiltInActive else { return }
         guard homeInputStability.confirm(displayID: displayID, port: activePort, at: now) else { return }
-        setPanel(enabled: false, automaticBlank: true)
+        setPanel(enabled: false)
     }
 
     func showInputs(for displayID: CGDirectDisplayID? = nil) {

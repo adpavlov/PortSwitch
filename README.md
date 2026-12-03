@@ -6,7 +6,7 @@ PortSwitch is a native macOS utility for switching monitor inputs, changing disp
 
 Double-click `PortSwitch.app` to open the controls. Click the version button for About PortSwitch. Close the window to keep the app running, or double-click it again to reopen it.
 
-In the menu bar, expand **Displays** and choose a monitor for its brightness, contrast, and resolution controls. Open **Display Layout** to choose **Extend Displays** or **Mirror Displays**. Either choice turns on the built-in screen and turns off automatic screen blanking. **Inputs** gives quick access to the monitor assigned to the input shortcuts, and **Appearance** controls icon visibility.
+In the menu bar, expand **Displays** and choose a monitor for its brightness, contrast, and resolution controls. Open **Display Layout** to choose **Extend Displays** or **Mirror Displays**. Either choice turns on the built-in screen and turns off automatic disconnect. **Inputs** gives quick access to the monitor assigned to the input shortcuts, and **Appearance** controls icon visibility.
 
 - **Monitor Inputs** lists all reported inputs and marks the currently selected port. Use **Set Shortcut** to assign or remove a shortcut for the selected monitor input. **Previous Input** returns to the preceding input PortSwitch observed.
 - **Displays** opens on the screen you are using. Pick a connected display and choose one of the visual scaling presets from **Larger Text** to **More Space**, or use **Other Resolutions** for the full mode list. **Keep** retains the preview. Cancel it or let the countdown expire to restore the previous mode. Mirrored displays share a mode.
@@ -14,11 +14,11 @@ In the menu bar, expand **Displays** and choose a monitor for its brightness, co
 - **Contrast** adjusts supported external monitors through DDC/CI. The built-in screen uses software contrast where supported. Set it to **50%** to restore the original contrast.
 - **Appearance** lets you independently show the menu bar and Dock icons. With both icons hidden, double-click the app to reopen its controls.
 - **Open at Login** in the main window starts PortSwitch in the background after you sign in.
-- **Shortcuts** in the app window edits the global bindings. The defaults are **⌃⌥⌘1** for the previous input, **⌃⌥⌘2** for Monitor Inputs, **⌃⌥⌘3** to switch between two observed inputs or open the picker when the destination is ambiguous, and **⌃⌥⌘0** to restore the MacBook screen and turn off automatic screen blanking.
+- **Shortcuts** in the app window edits the global bindings. The defaults are **⌃⌥⌘1** for the previous input, **⌃⌥⌘2** for Monitor Inputs, **⌃⌥⌘3** to switch between two observed inputs or open the picker when the destination is ambiguous, and **⌃⌥⌘0** to restore the MacBook screen and turn off automatic disconnect.
 
-Under the built-in display, **Turn Off Automatically** blanks the MacBook's backlight after PortSwitch confirms the selected monitor is showing this Mac. The built-in display stays online, which preserves the display layout and its Spaces. PortSwitch restores the backlight when the monitor is unplugged or switched away and before system sleep. After wake, it waits for the external connection to settle. **Turn On Built-in Screen** restores the backlight and turns off automatic blanking.
+Under the built-in display, **Turn Off Automatically** disconnects the MacBook display when the selected monitor shows this Mac. macOS moves windows from the built-in display to the remaining displays. PortSwitch reconnects the built-in display before switching away, when the external monitor is unplugged, and before system sleep. After wake, it waits for the external connection to settle. **Turn On Built-in Screen** reconnects the built-in display and disables automatic disconnect.
 
-**Disconnect Built-in Display** explicitly removes the panel from the macOS display layout and may move Spaces. If an external monitor removes itself from macOS on an input change, macOS may still move windows.
+macOS may rearrange Spaces when the display layout changes.
 
 ## Compatibility and build
 
