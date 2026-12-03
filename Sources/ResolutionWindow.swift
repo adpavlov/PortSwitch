@@ -117,15 +117,12 @@ public enum PortSwitchResolutionWindow {
 
     private static func present() {
         if let controller {
-            if !(controller.window?.isVisible ?? false) { controller.centerOnRelevantScreen() }
-            controller.window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            if let window = controller.window { PortSwitchWindowPresentation.show(window) }
             return
         }
         let next = Controller()
         controller = next
-        next.window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let window = next.window { PortSwitchWindowPresentation.show(window) }
     }
 
     static func quickModes(_ all: [ResolutionControl.Mode]) -> [ResolutionControl.Mode] {

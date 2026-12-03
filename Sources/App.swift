@@ -276,8 +276,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(switchObservedInput), enabled: controller.canOpenInputs)
         menu.addItem(.separator())
         let ports = controller.detectedInputs
-        let recent = ports.filter { controller.isRecentInput($0.value) }
-        let other = ports.filter { !controller.isRecentInput($0.value) }
         func addPort(_ port: MonitorInputControl.Port, to destination: NSMenu) {
             let suffix = port.value == controller.currentInput ? " · Active" : ""
             let shortcut = controller.activeTargetID.flatMap {
@@ -288,11 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = NSNumber(value: port.value)
             item.state = port.value == controller.currentInput ? .on : .off
         }
-        for port in recent { addPort(port, to: menu) }
-        if !other.isEmpty {
-            let unverified = newSubmenu("Other Supported Ports", in: menu)
-            for port in other { addPort(port, to: unverified) }
-        }
+        for port in ports { addPort(port, to: menu) }
         if ports.isEmpty { add("No input reported", to: menu) }
         menu.addItem(.separator())
         add(controller.previousInputTitle + "  " + controller.shortcutLabel(1), to: menu,
@@ -400,7 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let alert = NSAlert()
                 alert.messageText = enabled ? "Could not turn on the built-in screen" : "Could not turn off the built-in screen"
                 alert.informativeText = self.controller.status
-                alert.runModal()
+                alert.runPortSwitchModal()
             }
         }
     }
@@ -458,7 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let error else { return }
                 let alert = NSAlert(error: error)
                 alert.messageText = "Could not change display layout"
-                alert.runModal()
+                alert.runPortSwitchModal()
             }
         }
     }
@@ -487,10 +481,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showControls() {
         if controlsWindow == nil { controlsWindow = makeControlsWindow() }
+        PortSwitchWindowPresentation.controls = controlsWindow
         refreshLoginCheckbox()
         refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        controlsWindow?.orderFrontRegardless()
         controlsWindow?.makeKeyAndOrderFront(nil)
-        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
     }
 
     private func makeControlsWindow() -> NSWindow {
@@ -594,6 +590,8 @@ private final class PortSwitchController: NSObject {
     private static let knownInputsKey = "inputs.shortcutCatalog"
     private static let panelLog = Logger(subsystem: "local.portswitch.app", category: "BuiltInDisplay")
     private let io = DispatchQueue(label: "PortSwitch.ddc")
+    // Accessed only on the DDC queue.
+    private var nextCapabilityRetry: [String: TimeInterval] = [:]
     private let panelQueue = DispatchQueue(label: "PortSwitch.built-in-display", qos: .userInitiated)
     private let displayPower = DisplayPowerMonitor()
     private let defaults = UserDefaults.standard
@@ -653,15 +651,6 @@ private final class PortSwitchController: NSObject {
     var currentInput: UInt16? { activePort }
     var activeTargetID: String? { endpoint?.id }
 
-    func isRecentInput(_ value: UInt16) -> Bool {
-        guard let endpoint else { return false }
-        return value == activePort || recentInputs(for: endpoint).contains(value)
-    }
-
-    private func recentInputs(for target: Target) -> Set<UInt16> {
-        let saved = defaults.dictionary(forKey: Self.recentKey) as? [String: [Int]]
-        return Set(saved?[target.id, default: []].compactMap { UInt16(exactly: $0) } ?? [])
-    }
     var activeInputTitle: String {
         activePort.map { "Active Input · \(inputName($0))" } ?? "Active Input Unavailable"
     }
@@ -827,11 +816,19 @@ private final class PortSwitchController: NSObject {
             let all = (try? MonitorInputControl.displays()) ?? []
             let target = savedID.flatMap { id in all.first { $0.id == id } }
                 ?? (savedID == nil && all.count == 1 ? all.first : nil)
-            let found: [Port] = target.map { target -> [Port] in
-                if target.id == cached?.id { return cachedPorts }
-                return MonitorInputControl.availablePorts(for: target)
-            } ?? []
             let current = target.flatMap { try? MonitorInputControl.current(for: $0) }
+            let found: [Port] = target.map { target -> [Port] in
+                // Reuse a successful capability read, but retry an empty cache:
+                // an unavailable DDC bus during launch must not hide inputs
+                // for the lifetime of the app.
+                if target.id == cached?.id, !cachedPorts.isEmpty { return cachedPorts }
+                guard let self else { return [] }
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now >= self.nextCapabilityRetry[target.id, default: 0] else { return [] }
+                let found = MonitorInputControl.availablePorts(for: target, attempts: 1)
+                self.nextCapabilityRetry[target.id] = found.isEmpty ? now + 15 : nil
+                return found
+            } ?? []
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.refreshing = false
@@ -903,7 +900,15 @@ private final class PortSwitchController: NSObject {
             status = "No controllable monitor selected"
             return
         }
-        status = "\(endpoint.name) · \(activeInputTitle)"
+        status = "\(inputDisplayName(endpoint)) · \(activeInputTitle)"
+    }
+
+    private func inputDisplayName(_ target: Target) -> String {
+        let screen = NSScreen.screens.first {
+            guard let id = target.displayID else { return false }
+            return ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+        }
+        return screen?.localizedName ?? target.name
     }
 
     func selectPreviousInput() {
@@ -1213,7 +1218,7 @@ private final class PortSwitchController: NSObject {
         guard !observed.isEmpty else { return }
         var catalog = knownInputs
         let additional = (catalog[choice.target.id]?.values ?? []).filter { !observed.contains($0) }
-        let record = KnownInputs(name: choice.target.name, values: observed + additional)
+        let record = KnownInputs(name: inputDisplayName(choice.target), values: observed + additional)
         guard catalog[choice.target.id] != record else { return }
         catalog[choice.target.id] = record
         if let data = try? JSONEncoder().encode(catalog) { defaults.set(data, forKey: Self.knownInputsKey) }
@@ -1263,21 +1268,16 @@ private final class PortSwitchController: NSObject {
         alert.informativeText = shortcutsOnly ? "Choose a monitor and input, then click Set Shortcut."
             : "DDC/CI verifies the active input. Other ports may be disconnected."
 
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 376, height: 128))
-        let targetPopup = NSPopUpButton(frame: NSRect(x: 94, y: 96, width: 278, height: 26), pullsDown: false)
-        let sourcePopup = NSPopUpButton(frame: NSRect(x: 94, y: 30, width: 278, height: 26), pullsDown: false)
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 376, height: 104))
+        let targetPopup = NSPopUpButton(frame: NSRect(x: 94, y: 72, width: 278, height: 26), pullsDown: false)
+        let sourcePopup = NSPopUpButton(frame: NSRect(x: 94, y: 6, width: 278, height: 26), pullsDown: false)
         let activity = NSTextField(labelWithString: "Reading active input…")
-        activity.frame = NSRect(x: 0, y: 64, width: 372, height: 20)
+        activity.frame = NSRect(x: 0, y: 40, width: 372, height: 20)
         accessory.addSubview(activity)
 
-        let includeAll = NSButton(checkboxWithTitle: "Show other supported ports", target: nil, action: nil)
-        includeAll.frame = NSRect(x: 90, y: 2, width: 282, height: 24)
-        includeAll.state = shortcutsOnly ? .on : .off
-        includeAll.isHidden = shortcutsOnly
-        accessory.addSubview(includeAll)
         for (index, row) in [("Monitor", targetPopup), ("Input", sourcePopup)].enumerated() {
             let label = NSTextField(labelWithString: row.0)
-            label.frame = NSRect(x: 0, y: index == 0 ? 99 : 33, width: 90, height: 20)
+            label.frame = NSRect(x: 0, y: index == 0 ? 75 : 9, width: 90, height: 20)
             row.1.setAccessibilityLabel(row.0)
             accessory.addSubview(label)
             accessory.addSubview(row.1)
@@ -1294,26 +1294,23 @@ private final class PortSwitchController: NSObject {
                 sources = []
                 activity.stringValue = "Reading monitor inputs…"
                 sourcePopup.isEnabled = false
-                includeAll.isEnabled = false
                 switchButton?.isEnabled = false
                 shortcutButton.isEnabled = false
                 return
             }
             let choice = choices[targetPopup.indexOfSelectedItem]
-            let recent = recentInputs(for: choice.target)
-            sources = choice.sources.filter { shortcutsOnly || includeAll.state == .on || $0.value == choice.current || recent.contains($0.value) }
+            sources = choice.sources
             activity.stringValue = choice.current.map { "Active Input · \(inputName($0, on: choice.target))" }
                 ?? "Active input unavailable"
             sourcePopup.addItems(withTitles: sources.map {
                 let name = inputName($0.value, on: choice.target)
-                let state = $0.value == choice.current ? "Active" : recent.contains($0.value) ? "Recent" : "Signal Unknown"
+                let state = $0.value == choice.current ? " · Active" : ""
                 let shortcut = inputShortcutLabel(targetID: choice.target.id, input: $0.value).map { "  " + $0 } ?? ""
-                return "\(name) · \(state)\(shortcut)"
+                return "\(name)\(state)\(shortcut)"
             })
             if let index = sources.firstIndex(where: { $0.value == (selection ?? choice.current) }) {
                 sourcePopup.selectItem(at: index)
             }
-            includeAll.isEnabled = choice.sources.contains { $0.value != choice.current && !recent.contains($0.value) }
             sourcePopup.isEnabled = !sources.isEmpty
             switchButton?.isEnabled = !sources.isEmpty
             shortcutButton.isEnabled = !sources.isEmpty
@@ -1321,9 +1318,10 @@ private final class PortSwitchController: NSObject {
 
         func populateMonitors(select id: String?, input: UInt16? = nil) {
             targetPopup.removeAllItems()
-            targetPopup.addItems(withTitles: choices.enumerated().map { index, choice in
-                let duplicate = choices.filter { $0.target.name == choice.target.name }.count > 1
-                return duplicate ? "\(choice.target.name) (\(index + 1))" : choice.target.name
+            let names = choices.map { inputDisplayName($0.target) }
+            targetPopup.addItems(withTitles: names.enumerated().map { index, name in
+                let duplicate = names.filter { $0 == name }.count > 1
+                return duplicate ? "\(name) (\(index + 1))" : name
             })
             if let index = choices.firstIndex(where: { $0.target.id == id }) {
                 targetPopup.selectItem(at: index)
@@ -1335,8 +1333,6 @@ private final class PortSwitchController: NSObject {
         let action = PopupAction { populatePorts() }
         targetPopup.target = action
         targetPopup.action = #selector(PopupAction.changed)
-        includeAll.target = action
-        includeAll.action = #selector(PopupAction.changed)
         populateMonitors(select: preferredID)
 
         let cached = inputChoicesCache
@@ -1370,8 +1366,7 @@ private final class PortSwitchController: NSObject {
             }
         }
 
-        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
-        let response = withExtendedLifetime(action) { alert.runModal() }
+        let response = withExtendedLifetime(action) { alert.runPortSwitchModal() }
         showing = false
         let targetIndex = targetPopup.indexOfSelectedItem
         let sourceIndex = sourcePopup.indexOfSelectedItem
@@ -1465,8 +1460,7 @@ private final class PortSwitchController: NSObject {
         }
         renderBrightness()
         brightnessWindow?.showWindow(nil)
-        brightnessWindow?.window?.makeKeyAndOrderFront(nil)
-        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        if let window = brightnessWindow?.window { PortSwitchWindowPresentation.show(window) }
     }
 
     private func requestedBrightnessWindowTarget() -> Target? {
@@ -1864,7 +1858,7 @@ private final class PortSwitchController: NSObject {
             field.keyDown(with: event)
             return nil
         }
-        let response = alert.runModal()
+        let response = alert.runPortSwitchModal()
         if let monitor { NSEvent.removeMonitor(monitor) }
         guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
             installHotKeys()
@@ -1887,7 +1881,7 @@ private final class PortSwitchController: NSObject {
             let conflict = NSAlert()
             conflict.messageText = "Shortcut already in use"
             conflict.informativeText = "Choose a different key combination."
-            conflict.runModal()
+            conflict.runPortSwitchModal()
         } else {
             defaults.set(data, forKey: Self.inputShortcutsKey)
         }
@@ -1928,7 +1922,7 @@ private final class PortSwitchController: NSObject {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Reset Defaults")
         alert.addButton(withTitle: "Input Shortcuts")
-        let response = alert.runModal()
+        let response = alert.runPortSwitchModal()
         if let monitor { NSEvent.removeMonitor(monitor) }
 
         if response.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 {
